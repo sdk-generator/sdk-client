@@ -1,0 +1,54 @@
+{
+    "name": "sdk-generator/sdk-client",
+    "description": "A PHP HTTP client with native cURL, independent request and response formats, and streaming readers for CSV, NDJSON and server-sent events.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["http", "client", "psr-18", "curl", "streaming", "json", "xml", "yaml", "csv", "sse"],
+    "homepage": "https://github.com/sdk-generator/sdk-client",
+    "authors": [
+        {
+            "name": "David Moreno Falero",
+            "role": "Developer"
+        }
+    ],
+    "support": {
+        "issues": "https://github.com/sdk-generator/sdk-client/issues",
+        "source": "https://github.com/sdk-generator/sdk-client",
+        "docs": "https://github.com/sdk-generator/sdk-client/tree/main/docs"
+    },
+    "require": {
+        "php": "^8.4",
+        "ext-curl": "*",
+        "guzzlehttp/psr7": "^2.8",
+        "psr/http-client": "^1.0",
+        "psr/http-message": "^2.0"
+    },
+    "require-dev": {
+        "ext-simplexml": "*",
+        "ext-zlib": "*",
+        "phpstan/phpstan": "^2.1",
+        "phpunit/phpunit": "^11.5",
+        "symfony/yaml": "^7.2 || ^8.0"
+    },
+    "suggest": {
+        "ext-simplexml": "Read and write XML bodies.",
+        "symfony/yaml": "Read and write YAML bodies with Symfony YAML 7.2+ or 8.x."
+    },
+    "autoload": {
+        "psr-4": {
+            "SDKClient\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "SDKClient\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "scripts": {
+        "test": "phpunit --bootstrap vendor/autoload.php --do-not-cache-result tests",
+        "analyse": "phpstan analyse --level=6 src"
+    }
+}

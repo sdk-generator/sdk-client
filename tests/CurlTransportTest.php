@@ -1,0 +1,57 @@
+<?php
+
+declare(strict_types=1);
+
+namespace SDKClient\Tests;
+
+use GuzzleHttp\Psr7\Request;
+use PHPUnit\Framework\TestCase;
+use Psr\Http\Client\RequestExceptionInterface;
+use Psr\Http\Message\StreamInterface;
+use SDKClient\Client;
+
+final class CurlTransportTest extends TestCase
+{
+    public function testUnreadableRequestBodyIsARequestFailure(): void
+    {
+        $body = $this->createMock(StreamInterface::class);
+        $body->method('isSeekable')->willReturn(true);
+        $body->method('tell')->willReturn(3);
+        $error = new \RuntimeException('Cannot rewind');
+        $body->method('rewind')->willThrowException($error);
+        $request = new Request('POST', 'https://api.example.test/', [], $body);
+
+        try {
+            (new Client('https://api.example.test/'))->sendRequest($request);
+            self::fail('Expected the rewind to fail before connecting');
+        } catch (RequestExceptionInterface $exception) {
+            self::assertSame($request, $exception->getRequest());
+            self::assertSame($error, $exception->getPrevious());
+        }
+    }
+
+    public function testSecondRequestCanRunWhileReadingTheFirstResponse(): void
+    {
+        $server = proc_open([PHP_BINARY, __DIR__ . '/fixtures/http.php'], [1 => ['pipe', 'w']], $pipes);
+        self::assertIsResource($server);
+        try {
+            $client = new Client('http://' . trim(fgets($pipes[1])), timeout: 5);
+            $records = $client->get('/feed', stream: true)->data();
+            self::assertSame(1, $records->current()->id);
+
+            $response = $client->get('/user');
+            self::assertSame(422, $response->status());
+            self::assertFalse($response->http->hasHeader('Content-Encoding'));
+            self::assertSame('Missing name', $response->data()->title);
+
+            $records->next();
+            self::assertSame(2, $records->current()->id);
+            $records->next();
+            self::assertFalse($records->valid());
+        } finally {
+            fclose($pipes[1]);
+            proc_terminate($server);
+            proc_close($server);
+        }
+    }
+}
