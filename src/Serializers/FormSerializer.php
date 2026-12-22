@@ -6,6 +6,7 @@ namespace SDKClient\Serializers;
 
 use Psr\Http\Message\StreamInterface;
 use stdClass;
+use UnexpectedValueException;
 
 final class FormSerializer
 {
@@ -14,32 +15,94 @@ final class FormSerializer
         return self::encode($data, urlencode(...));
     }
 
-    /** @param array<string, mixed> $data */
-    public static function query(array $data): string
+    /**
+     * @param array<array-key, mixed> $data
+     * @param list<string> $csv Fields whose items are separated by a literal comma.
+     */
+    public static function query(array $data, array $csv = []): string
     {
-        return self::encode($data, rawurlencode(...));
+        return self::encode($data, rawurlencode(...), $csv);
+    }
+
+    /**
+     * Encode query and path items separately so commas inside values remain data.
+     * An empty list has no expansion, unlike a list with one empty string.
+     */
+    public static function csv(mixed $values): ?string
+    {
+        if (!is_iterable($values)) {
+            throw new UnexpectedValueException('Expected an iterable CSV parameter.');
+        }
+        $items = [];
+        foreach ($values as $key => $value) {
+            if (!is_int($key)) {
+                throw new UnexpectedValueException('A comma-separated parameter requires a list.');
+            }
+            $items[] = rawurlencode(self::text($value));
+        }
+        return $items ? implode(',', $items) : null;
+    }
+
+    /** Render a single HTTP parameter before escaping it for its location. */
+    public static function text(mixed $value): string
+    {
+        if ($value instanceof \BackedEnum) {
+            $value = $value->value;
+        }
+        if (is_float($value) && !is_finite($value)) {
+            throw new UnexpectedValueException('Expected a finite HTTP parameter.');
+        }
+        return match (true) {
+            is_bool($value) => $value ? 'true' : 'false',
+            is_scalar($value), $value instanceof \Stringable && !is_iterable($value) => (string) $value,
+            default => throw new UnexpectedValueException('Expected a scalar HTTP parameter.'),
+        };
     }
 
     /**
      * @param array<array-key, mixed>|object $data
      * @param (callable(string): string) $escape
+     * @param list<string> $csv
      */
-    private static function encode(array|object $data, callable $escape): string
+    private static function encode(array|object $data, callable $escape, array $csv = []): string
     {
         $pairs = [];
-        foreach ($data as $name => $field) {
-            $key = $escape((string) $name);
-            foreach (is_iterable($field) ? $field : [$field] as $index => $value) {
-                if ($value === null) {
-                    continue;
-                }
-                $text = is_bool($value) ? ($value ? 'true' : 'false') : (string) $value;
-                $nameOnWire = is_string($index) ? $escape($name . '[' . $index . ']') : $key;
-                $pairs[] = $nameOnWire . '=' . $escape($text);
-            }
-        }
-
+        self::append($pairs, $data, $escape, csv: $csv);
         return implode('&', $pairs);
+    }
+
+    /**
+     * @param list<string> $pairs
+     * @param array<array-key, mixed>|object $data
+     * @param (callable(string): string) $escape
+     * @param list<string> $csv
+     */
+    private static function append(array &$pairs, array|object $data, callable $escape, ?string $parent = null, array $csv = []): void
+    {
+        foreach ($data as $index => $value) {
+            if ($value === null) {
+                continue;
+            }
+
+            if ($csv && in_array((string) $index, $csv, true)) {
+                $items = self::csv($value);
+                if ($items !== null) {
+                    $pairs[] = $escape((string) $index) . '=' . $items;
+                }
+                continue;
+            }
+
+            $nested = $value instanceof stdClass || is_iterable($value);
+            $key = $parent === null ? (string) $index : $parent;
+            if ($parent !== null && ($data instanceof stdClass || is_string($index) || $nested)) {
+                $key .= '[' . $index . ']';
+            }
+            if ($nested) {
+                self::append($pairs, $value, $escape, $key);
+                continue;
+            }
+            $pairs[] = $escape($key) . '=' . $escape(self::text($value));
+        }
     }
 
     public static function deserialize(StreamInterface $body): stdClass

@@ -9,26 +9,35 @@ use InvalidArgumentException;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\UriInterface;
-use SDKClient\Authentication\OAuth2\TokenProvider;
+use SDKClient\Authentication\OAuth2\{ScopeAwareTokenProvider, TokenProvider};
+use SDKClient\CookieHeader;
 use SensitiveParameter;
 
 /** @internal Resolved once per authenticated attempt, never shared between requests. */
-final class Credentials
+final class Credentials implements \JsonSerializable
 {
     /** @var array<string, string> */
     public private(set) array $headers = [];
     public private(set) ?UriInterface $uri = null;
     public private(set) ?string $basic = null;
     public private(set) ?string $bearer = null;
+    public private(set) ?ClientCertificate $certificate = null;
     private ?TokenProvider $provider = null;
 
-    /** @param list<Authentication> $auth */
+    /** @param array<array-key, Authentication> $auth */
     public function __construct(private readonly RequestInterface $request, array $auth)
+    {
+        $this->add($auth);
+    }
+
+    /** @param array<array-key, Authentication> $auth */
+    public function add(array $auth): void
     {
         foreach ($auth as $credential) {
             // Only built-ins may populate the same attempt. Providers receive no other credentials.
-            if (!$credential instanceof Basic && !$credential instanceof Bearer && !$credential instanceof ApiKey) {
-                throw new InvalidArgumentException('Use Basic, Bearer or ApiKey in auth.');
+            if (!$credential instanceof Basic && !$credential instanceof Bearer
+                && !$credential instanceof ApiKey && !$credential instanceof ClientCertificate) {
+                throw new InvalidArgumentException('Use Basic, Bearer, ApiKey or ClientCertificate in auth.');
             }
             $credential->apply($this);
         }
@@ -38,6 +47,23 @@ final class Credentials
     public function __debugInfo(): array
     {
         return [];
+    }
+
+    /** @return array{} */
+    public function jsonSerialize(): array
+    {
+        return $this->__debugInfo();
+    }
+
+    public function certificate(#[SensitiveParameter] ClientCertificate $certificate): void
+    {
+        if ($this->request->getUri()->getScheme() !== 'https') {
+            throw new InvalidArgumentException('Client certificates require HTTPS.');
+        }
+        if ($this->certificate !== null) {
+            throw new InvalidArgumentException('Use one client certificate per request.');
+        }
+        $this->certificate = $certificate;
     }
 
     public function basic(#[SensitiveParameter] string $credentials): void
@@ -76,19 +102,18 @@ final class Credentials
 
     public function cookie(string $name, #[SensitiveParameter] string $key): void
     {
-        $prefix = $name . '=';
-        $cookies = [];
-        $lines = isset($this->headers['cookie']) ? [$this->headers['cookie']] : $this->request->getHeader('Cookie');
-        foreach ($lines as $line) {
-            foreach (explode(';', $line) as $pair) {
-                $pair = trim($pair);
-                if ($pair !== '' && !str_starts_with($pair, $prefix)) {
-                    $cookies[] = $pair;
-                }
-            }
+        $existing = $this->headers['cookie'] ?? implode('; ', $this->request->getHeader('Cookie'));
+        $this->headers['cookie'] = CookieHeader::merge($existing, "$name=$key");
+    }
+
+    /** @param list<string> $scopes */
+    public function allows(array $scopes): bool
+    {
+        if (!$scopes || !$this->provider instanceof ScopeAwareTokenProvider) {
+            return true;
         }
-        $cookies[] = $prefix . $key;
-        $this->headers['cookie'] = implode('; ', $cookies);
+        $granted = $this->provider->grantedScopes();
+        return $granted === null || !array_diff($scopes, $granted);
     }
 
     public function rejected(ResponseInterface $response): bool
@@ -105,6 +130,9 @@ final class Credentials
     /** Explicitly injected transports only understand complete PSR-7 requests. */
     public function signedRequest(): RequestInterface
     {
+        if ($this->certificate !== null) {
+            throw new InvalidArgumentException('Client certificates require the native cURL transport.');
+        }
         $request = $this->uri ? $this->request->withUri($this->uri, true) : $this->request;
         foreach ($this->headers as $name => $value) {
             $request = $request->withHeader($name, $value);

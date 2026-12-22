@@ -2,7 +2,12 @@
 
 ## Unreleased
 
-- Route requests before applying credentials. Configure trusted origins, scalar hooks and [opt-in retries](docs/transport.md#routing-hooks-and-retries) for bodyless reads.
+- Select named credentials and OAuth2 scopes per operation. Support client certificates on the native HTTPS transport and an injected PSR-18 client through `Psr18Transport`.
+- Support opt-in network retries within the HTTP retry budget, pre-encoded streams, repeated file fields and structured JSON parts in multipart requests.
+
+- Configure [redirects and retries](docs/transport.md#routing-hooks-and-retries) independently. Observe redirects through `onRedirect` and choose the OAuth2 renewal margin with `renewBefore`.
+- Preserve nested map keys in queries and forms. Replace cookies by name when applying an API key.
+- Route requests before applying credentials and restrict them to trusted origins. Raw PSR-18 messages bypass SDK policies.
 - Apply managed credentials in native cURL options. Keep the original PSR-7 request for streams and failures. Custom transports receive signed messages.
 - Invalidate only the rejected OAuth2 token and observe grants and invalidations without passing secrets to callbacks. The development `TokenProvider::invalidate()` now accepts an optional rejected token and returns `bool`.
 - Add `logContext()` for transport and OAuth2 exceptions. Limit `print_r()` and `var_dump()` of SDK exceptions, clients, responses, live cURL streams and client credentials providers to [diagnostic summaries](docs/transport.md#credential-safe-diagnostics).

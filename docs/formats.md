@@ -86,7 +86,11 @@ $client->post('documents', [
 ], 'multipart/form-data');
 ```
 
-Both search calls send `tag=a&tag=b`. String subkeys use bracket notation. API-specific field names and list conventions belong to the caller. The multipart encoder sets the matching boundary.
+Both search calls send `tag=a&tag=b`. String subkeys and object keys use bracket notation, including numeric keys on objects. For example, a nested map can send `address[home][city]=Madrid` with the brackets URL-encoded. Lists of records retain their indices. The form reader returns literal field names and groups repeated names. API-specific field names and list conventions belong to the caller. The multipart encoder sets the matching boundary.
+
+An uploaded file can be a PSR-7 `UploadedFileInterface`. The encoder reads its filename and media type, checks the upload result and rewinds seekable streams. Use a separate stream per file. A list under one field repeats that field. In a multipart body an explicit JSON part can contain structured values. Use `MultipartFile` from `SDKClient\Serializers` to preserve an upload in a prepared payload and fail if it reaches the JSON encoder.
+
+A PSR-7 stream supplied as the entire request body contains the final bytes. For example, `$client->post('/value', \GuzzleHttp\Psr7\Utils::streamFor('null'), 'application/json')` sends the JSON literal `null`. Passing PHP `null` omits the body.
 
 URL-encoded reading keeps bracketed names literal. Repeated names become arrays. Multipart input is returned as a stream with its part boundaries intact.
 

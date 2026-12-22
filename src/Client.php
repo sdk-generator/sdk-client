@@ -6,7 +6,6 @@ namespace SDKClient;
 
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Uri;
-use GuzzleHttp\Psr7\UriComparator;
 use GuzzleHttp\Psr7\UriResolver;
 use GuzzleHttp\Psr7\Utils;
 use InvalidArgumentException;
@@ -14,10 +13,12 @@ use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\UriInterface;
-use SDKClient\Authentication\Authentication;
+use SDKClient\Authentication\{Authentication, Security};
 use SDKClient\Serializers\FormSerializer;
 use SDKClient\Transport\CurlTransport;
 use SDKClient\Transport\Exchange;
+use SDKClient\Transport\ResponseMiddleware;
+use SDKClient\Transport\Retry;
 use SDKClient\Transport\Transport;
 
 final readonly class Client implements ClientInterface
@@ -26,8 +27,8 @@ final readonly class Client implements ClientInterface
     private Transport $transport;
     private Exchange $exchange;
 
-    /** @var list<UriInterface> */
-    private array $origins;
+    /** @var list<callable(RequestInterface): RequestInterface> */
+    private array $middleware;
 
     /** @var array<string, string> */
     private array $headers;
@@ -35,7 +36,7 @@ final readonly class Client implements ClientInterface
     /**
      * @param array<string, string> $headers
      * @param list<Authentication> $auth
-     * @param list<callable(RequestInterface): RequestInterface> $middleware
+     * @param list<ResponseMiddleware|(callable(RequestInterface): RequestInterface)> $middleware
      * @param list<string|UriInterface> $allowed_origins Additional trusted HTTPS origins for this client.
      */
     public function __construct(
@@ -48,8 +49,9 @@ final readonly class Client implements ClientInterface
         private array $auth = [],
         int $retries = 0,
         ?Hooks $hooks = null,
-        private array $middleware = [],
+        array $middleware = [],
         array $allowed_origins = [],
+        ?Security $security = null,
     ) {
         $this->base = Utils::uriFor($base_uri);
         if (!in_array($this->base->getScheme(), ['http', 'https'], true) || $this->base->getHost() === '' || $this->base->getUserInfo() !== '') {
@@ -65,10 +67,30 @@ final readonly class Client implements ClientInterface
             }
             $origins[] = $uri;
         }
-        $this->origins = $origins;
+        if ($retries < 0) {
+            throw new InvalidArgumentException('Retries cannot be negative.');
+        }
+
+        $routes = $responses = [];
+        foreach ($middleware as $item) {
+            if ($item instanceof ResponseMiddleware) {
+                if ($item instanceof Retry && $retries > 0) {
+                    throw new InvalidArgumentException('Use either retries or Retry middleware.');
+                }
+                $responses[] = $item;
+            } elseif (is_callable($item)) {
+                $routes[] = $item;
+            } else {
+                throw new InvalidArgumentException('Expected a request callable or response middleware.');
+            }
+        }
+        if ($retries > 0) {
+            $responses[] = new Retry(attempts: $retries + 1);
+        }
+        $this->middleware = $routes;
         $this->headers = array_change_key_case($headers);
         $this->transport = $transport ?? new CurlTransport($timeout, $connect_timeout);
-        $this->exchange = new Exchange($this->transport, $retries, $hooks);
+        $this->exchange = new Exchange($this->transport, $origins, $responses, $hooks, $security);
     }
 
     /** @return array{transport: class-string} */
@@ -99,7 +121,8 @@ final readonly class Client implements ClientInterface
 
     /**
      * @param array<string, string> $headers
-     * @param array<string, mixed> $query
+     * @param array<string, mixed>|string $query Fields or a query encoded by a parameter serializer.
+     * @param list<array<string, list<string>>>|null $requirements Ordered combinations of named credentials.
      * @param list<Authentication>|null $auth Null inherits the client credentials. An empty list disables them.
      */
     public function request(
@@ -109,16 +132,23 @@ final readonly class Client implements ClientInterface
         ?string $content_type = null,
         bool $stream = false,
         array $headers = [],
-        array $query = [],
+        array|string $query = [],
         ?array $auth = null,
+        ?array $requirements = null,
     ): Response {
         $target = UriResolver::resolve($this->base, new Uri($uri));
-        if ($query) {
-            $params = $target->getQuery() . '&' . FormSerializer::query($query);
+        if ($query !== [] && $query !== '') {
+            $params = $target->getQuery() . '&' . (is_string($query) ? $query : FormSerializer::query($query));
             $target = $target->withQuery(trim($params, '&'));
         }
 
         $defaults = $this->headers;
+        if ($requirements !== null) {
+            if ($auth !== null) {
+                throw new InvalidArgumentException('Use either named requirements or explicit credentials.');
+            }
+            $auth = [];
+        }
         if ($auth !== null) {
             unset($defaults['authorization']);
         }
@@ -135,23 +165,7 @@ final readonly class Client implements ClientInterface
             $request = $transform($request);
         }
 
-        $this->checkDestination($request);
-        $http = $this->exchange->send($request, $stream, $auth ?? $this->auth);
-        return new Response($http, $request->getMethod());
-    }
-
-    private function checkDestination(RequestInterface $request): void
-    {
-        $uri = $request->getUri();
-        if ($uri->getUserInfo() !== '' || strcasecmp($request->getHeaderLine('Host'), $uri->getAuthority()) !== 0) {
-            throw new InvalidArgumentException('The Host header must match the request destination without user info.');
-        }
-        foreach ($this->origins as $origin) {
-            if (!UriComparator::isCrossOrigin($origin, $uri)) {
-                return;
-            }
-        }
-        throw new InvalidArgumentException('Use a separate client for a different origin.');
+        return $this->exchange->send($request, $stream, $auth ?? $this->auth, $requirements);
     }
 
     /** PSR-18 accepts a complete request. Do not apply credentials or encode the body again. */

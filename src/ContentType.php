@@ -49,10 +49,48 @@ final class ContentType
         self::SSE => ServerSentEvents::class,
     ];
 
+    private static function mime(string $contentType): string
+    {
+        return strtolower(trim(explode(';', $contentType, 2)[0]));
+    }
+
+    /**
+     * Pick a declared representation, preferring the most specific match.
+     * @param list<string> $types
+     */
+    public static function select(string $contentType, array $types): string
+    {
+        $mime = self::mime($contentType);
+        if ($mime === '' && $types) {
+            return $types[0];
+        }
+        [$type, $subtype] = explode('/', $mime, 2) + [1 => ''];
+        $suffix = strrchr($subtype, '+');
+        $best = null;
+        $rank = 0;
+        foreach ($types as $candidate) {
+            $pattern = self::mime($candidate);
+            if ($pattern === $mime) {
+                return $candidate;
+            }
+            $score = match (true) {
+                $suffix !== false && $pattern === "$type/*$suffix" => 3,
+                $pattern === "$type/*" => 2,
+                $pattern === '*/*' => 1,
+                default => 0,
+            };
+            if ($score > $rank) {
+                $rank = $score;
+                $best = $candidate;
+            }
+        }
+        return $best ?? throw new \UnexpectedValueException('Unexpected response media type.');
+    }
+
     /** @return value-of<self::SERIALIZERS>|class-string<RawSerializer> */
     public static function resolve(string $contentType): string
     {
-        $mime = strtolower(trim(explode(';', $contentType, 2)[0]));
+        $mime = self::mime($contentType);
 
         return self::SERIALIZERS[$mime] ?? match (true) {
             str_ends_with($mime, '+json') => JsonSerializer::class,
@@ -65,7 +103,8 @@ final class ContentType
     /** @return array{string, string|StreamInterface} */
     public static function encode(string $contentType, mixed $data): array
     {
-        $body = self::resolve($contentType)::serialize($data);
+        // A caller-supplied stream already contains the wire bytes.
+        $body = $data instanceof StreamInterface ? $data : self::resolve($contentType)::serialize($data);
         if ($body instanceof MultipartStream) {
             $contentType = self::MULTIPART . '; boundary=' . $body->getBoundary();
         }

@@ -15,8 +15,10 @@ final readonly class Response
 
     public function __construct(public ResponseInterface $http, ?string $method = null)
     {
-        $this->allowsBody = $method !== Methods::HEAD->value
-            && !in_array($http->getStatusCode(), [204, 205, 304], true);
+        $status = $http->getStatusCode();
+        $this->allowsBody = $status >= 200 && $method !== Methods::HEAD->value
+            && ($method !== Methods::CONNECT->value || $status >= 300)
+            && !in_array($status, [204, 205, 304], true);
     }
 
     /** @return array{status: int} */

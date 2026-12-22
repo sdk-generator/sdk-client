@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace SDKClient\Exceptions;
 
-/** @internal Keep arbitrary messages, request data, traces and nested exceptions out of diagnostics. */
+/** Keep arbitrary messages, request data, traces and nested exceptions out of diagnostics. */
 trait ExceptionContext
 {
     /** @return array{type: class-string, code: int} */

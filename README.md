@@ -78,7 +78,7 @@ if ($response->status() === 200) {
 }
 ```
 
-HTTP status codes, including redirects and errors, reach the caller. Transport failures throw PSR-18 client exceptions. The original PSR-7 response is available as `$response->http`.
+By default you receive the first response, including redirects and errors. The development branch adds [configurable redirects and retries](docs/transport.md#routing-hooks-and-retries) to the high-level methods. Transport failures throw PSR-18 client exceptions. The original PSR-7 response is available as `$response->http`.
 
 Read a body once. `data()` decodes from the current stream position and keeps no copy. `getBody()` returns the PSR-7 stream. `save()` copies the remaining bytes into a new file and refuses to overwrite an existing file. Statuses 204, 205 and 304 return null from `data()`.
 
@@ -102,7 +102,7 @@ Read CSV, NDJSON, JSON Lines, JSON Sequence or server-sent events one record at 
 | Save a file or process a live response | [Response streams](docs/streaming.md) |
 | Log a transport or OAuth2 failure | [Credential-safe diagnostics](docs/transport.md#credential-safe-diagnostics) |
 | Route requests and observe safe retries (development version) | [Routing, hooks and retries](docs/transport.md#routing-hooks-and-retries) |
-| Add HTTP middleware or supply a PSR-18 client | [Transport and middleware](docs/transport.md) |
+| Configure middleware or use SDK Client as a PSR-18 client | [Transport and middleware](docs/transport.md) |
 | Compare startup, CPU, peak memory and downloads with Guzzle | [Measurements and limitations](docs/performance.md) |
 
 The HTTP engine uses `ext-curl` directly. The package uses `guzzlehttp/psr7` for messages and streams. It does not require the Guzzle HTTP client.

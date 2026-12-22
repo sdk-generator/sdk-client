@@ -16,19 +16,22 @@ use SensitiveParameter;
 use SensitiveParameterValue;
 
 /** OAuth 2.0 client credentials grant (RFC 6749, section 4.4). */
-final class ClientCredentials implements TokenProvider
+final class ClientCredentials implements ScopeAwareTokenProvider
 {
     private readonly Client $endpoint;
     private readonly SensitiveParameterValue $form;
     private readonly Closure $clock;
     private ?SensitiveParameterValue $token = null;
     private int $renewAt = 0;
+    /** @var list<string>|null */
+    private ?array $granted = null;
 
     /**
      * @param list<string> $scopes
      * @param (Closure(): int)|null $clock Current time in seconds.
      * @param (Closure(?int): void)|null $onTokenAcquired Lifetime in seconds if supplied.
      * @param (Closure(): void)|null $onInvalidate
+     * @param int|null $renewBefore Seconds before expiry, or null for the adaptive margin.
      */
     public function __construct(
         string $tokenUrl,
@@ -40,7 +43,11 @@ final class ClientCredentials implements TokenProvider
         ?Closure $clock = null,
         private readonly ?Closure $onTokenAcquired = null,
         private readonly ?Closure $onInvalidate = null,
+        private readonly ?int $renewBefore = null,
     ) {
+        if ($renewBefore !== null && $renewBefore < 0) {
+            throw new InvalidArgumentException('The token renewal margin cannot be negative.');
+        }
         $url = new Uri($tokenUrl);
         if ($url->getUserInfo() !== '' || str_contains($tokenUrl, '#')
             || ($url->getScheme() !== 'https' && !in_array($url->getHost(), ['localhost', '127.0.0.1', '[::1]'], true))) {
@@ -95,6 +102,7 @@ final class ClientCredentials implements TokenProvider
         }
 
         $this->token = null;
+        $this->granted = null;
         $response = $this->endpoint->post('', $this->form->getValue());
         $status = $response->status();
         if ($status !== 200) {
@@ -112,8 +120,15 @@ final class ClientCredentials implements TokenProvider
         if (!is_string($token) || $token === '' || !is_string($type) || strcasecmp($type, 'Bearer') !== 0) {
             throw new OAuth2Exception('Expected an OAuth2 Bearer access token.');
         }
-        if (isset($data->scope) && (!is_string($data->scope) || array_diff($this->scopes, explode(' ', $data->scope)))) {
-            throw new OAuth2Exception('OAuth2 did not grant the requested scopes.');
+        $granted = $this->scopes ?: null;
+        if (isset($data->scope)) {
+            if (!is_string($data->scope)) {
+                throw new OAuth2Exception('Invalid OAuth2 scope list.');
+            }
+            $granted = $data->scope === '' ? [] : explode(' ', $data->scope);
+            if (array_diff($this->scopes, $granted)) {
+                throw new OAuth2Exception('OAuth2 did not grant the requested scopes.');
+            }
         }
 
         // Without a lifetime the token can only be used for this call.
@@ -126,12 +141,19 @@ final class ClientCredentials implements TokenProvider
                 throw new OAuth2Exception('Invalid or expired OAuth2 token lifetime.');
             }
 
-            $this->renewAt = $now + $ttl - min(30, intdiv($ttl, 10));
+            $margin = $this->renewBefore ?? min(30, intdiv($ttl, 10));
+            $this->renewAt = $now + $ttl - min($ttl, $margin);
             $this->token = new SensitiveParameterValue($token);
         }
 
+        $this->granted = $granted;
         $this->onTokenAcquired?->__invoke($ttl ?? null);
         return $token;
+    }
+
+    public function grantedScopes(): ?array
+    {
+        return $this->granted;
     }
 
     public function invalidate(#[SensitiveParameter] ?string $rejected = null): bool
@@ -141,6 +163,7 @@ final class ClientCredentials implements TokenProvider
         }
 
         $this->token = null;
+        $this->granted = null;
         $this->onInvalidate?->__invoke();
         return true;
     }

@@ -55,6 +55,34 @@ $client->post('import', $data, auth: [new Basic($username, $password)]);
 - `Bearer` accepts a token string or an `SDKClient\Authentication\OAuth2\TokenProvider`. It calls `accessToken()` on each authenticated request. The provider owns token lifetime and renewal. A rejected token can be discarded even when retries are off.
 - Request middleware runs before managed authentication. The built-in transport adds credentials directly to cURL. A custom transport receives the complete authenticated request. The PSR-18 `sendRequest()` method bypasses SDK configuration.
 
+## Named credentials for an operation
+
+Use named credentials when endpoints accept different schemes. The example tries a Bearer token with a scope first, then an API key.
+
+```php
+use SDKClient\Authentication\{ApiKey, Bearer, Security};
+use SDKClient\{Client, Methods};
+
+$api = new Client(
+    'https://api.example.com',
+    security: new Security([
+        'oauth' => new Bearer($tokens),
+        'key' => ApiKey::header('X-Api-Key', $apiKey),
+    ]),
+);
+
+$api->request(Methods::GET, '/orders', requirements: [
+    ['oauth' => ['orders.read']],
+    ['key' => []],
+]);
+```
+
+Each entry is an alternative, in order. Put both names in the same entry to require both. The client chooses one set before sending. A server rejection never causes it to try different credentials automatically. An empty set permits an anonymous request. Use either `requirements` or `auth` per request.
+
+A `ScopeAwareTokenProvider` can report granted scopes. When those are unknown, the server decides. Supply concrete scopes for the account and resource, including any project identifier. Use one token provider per credential set and audience.
+
+For mutual TLS, add `new \SDKClient\Authentication\ClientCertificate($pem, $privateKey, $password)` to the credentials on an HTTPS client. The private key can be in the same PEM file. Use the native cURL transport. A custom transport must configure its own TLS identity. To trust a private CA, supply `new \SDKClient\Transport\CurlTransport(caFile: $caFile)`. Keep peer verification enabled.
+
 ## OAuth2 client credentials
 
 Use this grant for a server acting on its own behalf. The development version includes a provider for the [client credentials grant](https://www.rfc-editor.org/rfc/rfc6749#section-4.4).
@@ -83,7 +111,7 @@ $api->get('users/2');
 
 The public call skips authentication. The first private call requests a token through a separate SDK Client. The token endpoint receives HTTP Basic credentials and a form with `grant_type=client_credentials` and the optional scopes. Use `secretInBody: true` only if the endpoint requires form credentials instead. Supply an HTTPS token URL. Local HTTP is allowed for loopback tests.
 
-Reuse the provider for the same credentials, scopes and resource server. It keeps one token in memory, renewing it with a new grant up to 30 seconds before expiry, capped at 10% of the lifetime. Without `expires_in`, it obtains a token for each call. Call `$tokens->invalidate()` to discard the current token. The next authenticated call obtains another one.
+Reuse the provider for the same credentials, scopes and resource server. It keeps one token in memory, renewing it with a new grant up to 30 seconds before expiry, capped at 10% of the lifetime by default. Set `renewBefore` to a non-negative number of seconds to replace that margin. Zero renews at expiry. A margin at least as long as the token lifetime disables reuse. Without `expires_in`, it obtains a token for each call. Call `$tokens->invalidate()` to discard the current token. The next authenticated call obtains another one.
 
 An unsuccessful token request stops the API call. The provider expects a 200 response with a Bearer access token. If the server returns a scope list, it must include the requested scopes. An OAuth2 response error raises `SDKClient\Exceptions\OAuth2Exception`. A [Bearer invalid_token challenge](https://www.rfc-editor.org/rfc/rfc6750.html#section-3.1) on an HTTP 401 tells the provider which token was rejected. A late rejection of token A leaves a newer token B in place. Looking up the token again to process the rejection would risk renewing it prematurely.
 
@@ -99,6 +127,7 @@ Available in the development version. A regional endpoint can receive this clien
 use Psr\Http\Message\RequestInterface;
 use SDKClient\Authentication\Bearer;
 use SDKClient\{Client, Hooks};
+use SDKClient\Transport\{Redirects, Retry};
 
 $api = new Client(
     base_uri: 'https://api.example.com',
@@ -107,8 +136,9 @@ $api = new Client(
     middleware: [
         static fn(RequestInterface $request): RequestInterface =>
             $request->withUri($request->getUri()->withHost('eu.example.com')),
+        new Redirects(max: 5),
+        new Retry(attempts: 3),
     ],
-    retries: 1,
     hooks: new Hooks(
         onRetry: static function (int $status, int $attempt, int $seconds): void {
             error_log("HTTP $status. Attempt $attempt in $seconds seconds.");
@@ -126,17 +156,30 @@ The client applies request middleware once in order, then checks the final schem
 | `beforeSend` | method, attempt | Before each attempt, starting at 1 |
 | `afterResponse` | HTTP status, attempt | On each response, including one about to be retried |
 | `onRetry` | HTTP status, next attempt, delay in seconds | After closing the discarded body |
-| `onError` | exception class name, attempt | When authentication or transport throws during the attempt |
+| `onRedirect` | HTTP status, next attempt, next method | After accepting a redirect and closing the discarded body |
+| `onError` | exception class name, attempt | When authentication, transport or response processing throws during an attempt |
 
 Hooks receive scalars. Keep callbacks short and handle their own failures. Exceptions from a callback propagate. Errors while reading an already returned stream belong to the caller.
 
-`retries` counts additional attempts and defaults to zero. Only GET, HEAD and OPTIONS with a known empty body are eligible.
+Both policies are opt-in. The default client returns the first response. For the convenience methods, request callables run once. Response middleware runs in declaration order after every attempt. The first policy to request another attempt wins. Each policy has its own counter for the current call. A redirect therefore leaves the retry budget intact.
 
-- On the first attempt, a 401 with `Bearer error="invalid_token"` permits one replay with a provider. The next attempt obtains the token. A static token, Basic credentials or a different challenge cannot trigger this replay.
-- A 429 or 503 requires a valid `Retry-After` delay in seconds or an IMF-fixdate. A delay over 30 seconds returns the response immediately.
-- POST and other writes return the original response even if the token was invalidated. Network failures, redirects and partial stream reads never trigger an automatic replay.
+### Redirects
 
-PSR-18 `sendRequest()` passes the supplied message directly to the chosen transport, bypassing routing, credentials, hooks and retries.
+`Redirects(max: 5)` follows up to five 301, 302, 303, 307 or 308 responses with one usable Location. A POST becomes a bodyless GET on 301 or 302. A 303 selects GET except for HEAD. For redirects that preserve the method, the default allowlist is GET, HEAD and OPTIONS. Add a method to `methods` only if replay is safe for that API. A non-empty body must be seekable to be sent again.
+
+A redirect to another origin requires an explicitly trusted HTTPS destination and an empty body. The client discards the original headers, cookies and managed credentials for the rest of the chain, including a return to the original host. A declined redirect returns its response with the stream intact. The policy cannot sanitize data embedded in a server-provided Location.
+
+### Retries
+
+`Retry(attempts: 3)` allows up to two retries. The shorthand `retries: 2` has the same effect. Choose one. By default only GET, HEAD and OPTIONS with a known empty body qualify.
+
+- A 401 with `Bearer error="invalid_token"` allows one renewal replay with a provider. Set `renewToken: false` to skip this replay. The rejected token is still invalidated even if a POST cannot be replayed.
+- A 429 or 503 requires a valid `Retry-After` delay in seconds or an HTTP date. A delay over `maxDelay` (30 seconds by default) returns the response. `delay` applies only when the header is absent.
+- Customize `statuses` and `methods` for the API. Replaying a non-empty body also requires `replayBody: true` and a seekable stream. Confirm the operation permits a replay before enabling writes. Network retries are off by default. With `new Retry(networkErrors: true)`, a transport `NetworkExceptionInterface` uses the same attempt limit and replay checks. `onError` receives the failure first. `onRetry` receives status `0` when there is no response. A failure while the caller reads a returned stream cannot be retried by this policy.
+
+A custom `SDKClient\Transport\ResponseMiddleware::after($request, $response, $attempt, $tokenRejected)` can return a follow-up PSR-7 request, an integer delay in seconds or `null` to pass. Check the method and impose a finite limit using `$attempt`, which starts at 1. Treat the response as sensitive and leave its stream unread. Managed credentials have yet to be added to the request seen by the policy. Explicit headers, URLs and bodies remain visible.
+
+PSR-18 `sendRequest()` passes the supplied message directly to the chosen transport, bypassing routing, credentials, hooks, redirects and retries.
 
 ## Handle HTTP and transport errors separately
 
@@ -222,7 +265,7 @@ $client = new SDKClient\Client(
 );
 ```
 
-An injected transport owns its timeouts. Both the convenience methods and PSR-18 `sendRequest()` use the same transport. A complete PSR-7 request passed to `sendRequest()` retains its own URI, headers and body. The client uses `guzzlehttp/psr7` for message and stream primitives. Its HTTP engine is ext-curl.
+Wrap an existing PSR-18 client with `new \SDKClient\Transport\Psr18Transport($psrClient)`. The injected client controls buffering, redirects and timeouts. Disable its automatic redirects when using SDK Client routing policies to avoid forwarding credentials outside the configured origins. Both the convenience methods and PSR-18 `sendRequest()` use the same transport. A complete PSR-7 request passed to `sendRequest()` retains its own URI, headers and body. The client uses `guzzlehttp/psr7` for message and stream primitives. Its HTTP engine is ext-curl.
 
 ## Use an existing PSR-7 request
 

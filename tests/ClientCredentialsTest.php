@@ -117,6 +117,21 @@ final class ClientCredentialsTest extends TestCase
         self::assertSame('last', $provider->accessToken());
     }
 
+    public function testRenewalMarginBelongsToTheProvider(): void
+    {
+        $this->server->expects(self::exactly(2))->method('send')->willReturn(
+            self::json('{"token_type":"Bearer","access_token":"a","expires_in":60}'),
+            self::json('{"token_type":"Bearer","access_token":"b","expires_in":60}'),
+        );
+        $provider = new ClientCredentials('https://auth.example.test/token', 'app', 'secret',
+            transport: $this->server, clock: fn(): int => $this->now, renewBefore: 15);
+        self::assertSame('a', $provider->accessToken());
+        $this->now += 44;
+        self::assertSame('a', $provider->accessToken());
+        ++$this->now;
+        self::assertSame('b', $provider->accessToken());
+    }
+
     public function testNoLifetimeAndNoSharedStateBetweenProviders(): void
     {
         $this->server->expects(self::exactly(3))->method('send')->willReturn(

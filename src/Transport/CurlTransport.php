@@ -21,6 +21,7 @@ final class CurlTransport implements Transport
     public function __construct(
         private readonly float $timeout = 30,
         private readonly float $connect_timeout = 10,
+        private readonly ?string $caFile = null,
     ) {
         if ($timeout < 0 || $connect_timeout < 0 || !is_finite($timeout) || !is_finite($connect_timeout)) {
             throw new \InvalidArgumentException('Timeouts must be finite and non-negative.');
@@ -38,7 +39,8 @@ final class CurlTransport implements Transport
         }
 
         // A live response owns its handle. Completed requests reuse the connection.
-        $curl = $stream ? self::handle() : ($this->connection ??= self::handle());
+        // Do not share a TLS session authenticated with a per-operation certificate.
+        $curl = $stream || isset($credentials->certificate) ? self::handle() : ($this->connection ??= self::handle());
         $head = '';
         try {
             $options = [
@@ -61,6 +63,12 @@ final class CurlTransport implements Transport
                 },
             ];
 
+            if ($this->caFile !== null) {
+                $options[CURLOPT_CAINFO] = $this->caFile;
+            }
+            if (isset($credentials->certificate)) {
+                $options += $credentials->certificate->options();
+            }
             if (isset($credentials->bearer)) {
                 $options[CURLOPT_HTTPAUTH] = CURLAUTH_BEARER;
                 $options[CURLOPT_XOAUTH2_BEARER] = $credentials->bearer;
