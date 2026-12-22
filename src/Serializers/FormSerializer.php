@@ -67,7 +67,7 @@ final class FormSerializer
     private static function encode(array|object $data, callable $escape, array $csv = []): string
     {
         $pairs = [];
-        self::append($pairs, $data, $escape, csv: $csv);
+        self::append($pairs, $data, $escape, $data, csv: $csv);
         return implode('&', $pairs);
     }
 
@@ -75,10 +75,17 @@ final class FormSerializer
      * @param list<string> $pairs
      * @param array<array-key, mixed>|object $data
      * @param (callable(string): string) $escape
+     * @param array<array-key, mixed>|object $root Original fields for checking expanded names.
      * @param list<string> $csv
      */
-    private static function append(array &$pairs, array|object $data, callable $escape, ?string $parent = null, array $csv = []): void
-    {
+    private static function append(
+        array &$pairs,
+        array|object $data,
+        callable $escape,
+        array|object $root,
+        ?string $parent = null,
+        array $csv = [],
+    ): void {
         foreach ($data as $index => $value) {
             if ($value === null) {
                 continue;
@@ -95,10 +102,19 @@ final class FormSerializer
             $nested = $value instanceof stdClass || is_iterable($value);
             $key = $parent === null ? (string) $index : $parent;
             if ($parent !== null && ($data instanceof stdClass || is_string($index) || $nested)) {
+                if (is_string($index) && ($index === '' || strpbrk($index, '[]') !== false)) {
+                    throw new UnexpectedValueException('Nested field names must be non-empty and contain no brackets.');
+                }
                 $key .= '[' . $index . ']';
+                $collision = is_array($root) || $root instanceof \ArrayAccess
+                    ? isset($root[$key])
+                    : isset($root->$key);
+                if ($collision) {
+                    throw new UnexpectedValueException("Expanded field $key collides with a top-level field.");
+                }
             }
             if ($nested) {
-                self::append($pairs, $value, $escape, $key);
+                self::append($pairs, $value, $escape, $root, $key);
                 continue;
             }
             $pairs[] = $escape($key) . '=' . $escape(self::text($value));

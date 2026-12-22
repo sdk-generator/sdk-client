@@ -92,6 +92,8 @@ An uploaded file can be a PSR-7 `UploadedFileInterface`. The encoder reads its f
 
 A PSR-7 stream supplied as the entire request body contains the final bytes. For example, `$client->post('/value', \GuzzleHttp\Psr7\Utils::streamFor('null'), 'application/json')` sends the JSON literal `null`. Passing PHP `null` omits the body.
 
+When building a query or form, keep the keys of nested objects nonempty and free of brackets. A field such as `filter[x]` cannot also be supplied by a nested `filter` object with an `x` property. A flat name such as `subject[]` can still repeat. Use a list for `expand=a&expand=b` and an object with numeric keys for `expand[0]=a&expand[1]=b`. This applies at every nesting level.
+
 URL-encoded reading keeps bracketed names literal. Repeated names become arrays. Multipart input is returned as a stream with its part boundaries intact.
 
 ## CSV and JSON records

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reject ambiguous nested keys and collisions with explicit fields when building queries and URL-encoded forms. Keep repeated flat names and indexed objects distinct.
+
 - Select named credentials and OAuth2 scopes per operation. Support client certificates on the native HTTPS transport and an injected PSR-18 client through `Psr18Transport`.
 - Support opt-in network retries within the HTTP retry budget, pre-encoded streams, repeated file fields and structured JSON parts in multipart requests.
 
