@@ -4,12 +4,16 @@
 
 The default request format is JSON. Set `content_type` on the client or override it for one call. A null body omits the request body. Use `request()` for any HTTP verb and for per-call headers.
 
+For local development with the upcoming client, use `Methods` for standard HTTP methods and `ContentType` for common media types. You can also pass strings such as `'PROPFIND'` or `'application/vnd.example+json'`. Version 0.1.0 accepts strings.
+
 ```php
+use SDKClient\{ContentType, Methods};
+
 $response = $client->request(
-    'POST',
+    Methods::POST,
     'invoices',
     body: ['order' => 42],
-    content_type: 'application/xml',
+    content_type: ContentType::XML,
     stream: true,
     headers: ['Accept' => 'application/pdf, application/problem+json'],
 );

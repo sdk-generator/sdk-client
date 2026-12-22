@@ -8,7 +8,7 @@
 
 SDK Client is a standalone PHP 8.4+ HTTP client built on native cURL. Choose the request format for each call. The response carries its own `Content-Type`, and you decide when to read, stream or save the body.
 
-[Formats](docs/formats.md) · [Streaming and files](docs/streaming.md) · [Middleware and PSR-18](docs/transport.md) · [Performance](docs/performance.md)
+[Formats](docs/formats.md) · [Streaming and files](docs/streaming.md) · [Authentication](docs/transport.md#authentication) · [OAuth2](docs/transport.md#oauth2-client-credentials) · [Middleware and PSR-18](docs/transport.md) · [Performance](docs/performance.md)
 
 ## Install
 
@@ -37,6 +37,25 @@ $user = $response->data();
 ```
 
 Keep the trailing slash on `/v1/` to resolve `users` as `/v1/users`. Each client owns its headers, timeouts and connections. Reuse it for calls to the same API.
+
+## Keep credentials out of support tickets
+
+**New in the development version.** If a user lookup times out, a developer can share the exception’s debug output with support without copying the customer’s Bearer token into a ticket.
+
+`print_r()` and `var_dump()` show just the exception class and numeric code for SDK Client’s transport and OAuth2 exceptions. Send those same two fields to your logger with `logContext()`.
+
+```php
+use SDKClient\Exceptions\{ClientException, OAuth2Exception};
+
+try {
+    $response = $client->get('users/42');
+} catch (ClientException|OAuth2Exception $error) {
+    $logger->warning('User lookup failed', $error->logContext());
+    return null;
+}
+```
+
+With the built-in cURL transport, request middleware and `ClientException::getRequest()` see the request before managed credentials are added. Explicit secrets in your own headers, URL or body remain visible. [See which diagnostics are protected and what middleware can read](docs/transport.md#credential-safe-diagnostics).
 
 ## Let each response speak for itself
 
@@ -81,6 +100,8 @@ Read CSV, NDJSON, JSON Lines, JSON Sequence or server-sent events one record at 
 | --- | --- |
 | Send JSON, XML, YAML, forms, multipart, CSV or binary data | [Request formats](docs/formats.md) |
 | Save a file or process a live response | [Response streams](docs/streaming.md) |
+| Log a transport or OAuth2 failure | [Credential-safe diagnostics](docs/transport.md#credential-safe-diagnostics) |
+| Route requests and observe safe retries (development version) | [Routing, hooks and retries](docs/transport.md#routing-hooks-and-retries) |
 | Add HTTP middleware or supply a PSR-18 client | [Transport and middleware](docs/transport.md) |
 | Compare startup, CPU, peak memory and downloads with Guzzle | [Measurements and limitations](docs/performance.md) |
 

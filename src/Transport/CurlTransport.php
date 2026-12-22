@@ -9,8 +9,10 @@ use GuzzleHttp\Psr7\Message;
 use GuzzleHttp\Psr7\Utils;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use SDKClient\Authentication\Credentials;
 use SDKClient\Exceptions\ClientException;
 use SDKClient\Exceptions\RequestException;
+use SDKClient\Methods;
 
 final class CurlTransport implements Transport
 {
@@ -25,9 +27,12 @@ final class CurlTransport implements Transport
         }
     }
 
-    public function send(RequestInterface $request, bool $stream = false): ResponseInterface
-    {
-        $uri = $request->getUri();
+    public function send(
+        RequestInterface $request,
+        bool $stream = false,
+        #[\SensitiveParameter] ?Credentials $credentials = null,
+    ): ResponseInterface {
+        $uri = $credentials->uri ?? $request->getUri();
         if (!in_array($uri->getScheme(), ['http', 'https'], true) || $uri->getHost() === '' || $uri->getUserInfo() !== '') {
             throw new RequestException($request, 'Expected an absolute HTTP(S) URL without user information.');
         }
@@ -39,13 +44,13 @@ final class CurlTransport implements Transport
             $options = [
                 CURLOPT_URL => (string) $uri,
                 CURLOPT_CUSTOMREQUEST => $request->getMethod(),
-                CURLOPT_NOBODY => $request->getMethod() === 'HEAD',
+                CURLOPT_NOBODY => $request->getMethod() === Methods::HEAD->value,
                 CURLOPT_PATH_AS_IS => true,
                 CURLOPT_SUPPRESS_CONNECT_HEADERS => true,
                 CURLOPT_CONNECTTIMEOUT_MS => (int) ceil($this->connect_timeout * 1000),
                 CURLOPT_TIMEOUT_MS => (int) ceil($this->timeout * 1000),
                 CURLOPT_ENCODING => $request->getHeaderLine('Accept-Encoding') ?: ($stream ? 'identity' : 'gzip, deflate'),
-                CURLOPT_HTTPHEADER => self::headers($request),
+                CURLOPT_HTTPHEADER => self::headers($request, $credentials),
                 CURLOPT_HEADERFUNCTION => static function ($handle, string $line) use (&$head): int {
                     if (str_starts_with($line, 'HTTP/')) {
                         $head = $line;
@@ -55,6 +60,14 @@ final class CurlTransport implements Transport
                     return strlen($line);
                 },
             ];
+
+            if (isset($credentials->bearer)) {
+                $options[CURLOPT_HTTPAUTH] = CURLAUTH_BEARER;
+                $options[CURLOPT_XOAUTH2_BEARER] = $credentials->bearer;
+            } elseif (isset($credentials->basic)) {
+                $options[CURLOPT_HTTPAUTH] = CURLAUTH_BASIC;
+                $options[CURLOPT_USERPWD] = $credentials->basic;
+            }
 
             if (!curl_setopt_array($curl, $options + self::upload($request))) {
                 throw new RequestException($request, 'Cannot configure the HTTP request.');
@@ -72,7 +85,7 @@ final class CurlTransport implements Transport
             }
 
             $response = Message::parseResponse($head)->withBody($body)->withoutHeader('Transfer-Encoding');
-            if ($response->hasHeader('Content-Encoding') && $request->getMethod() !== 'HEAD' && $response->getStatusCode() !== 304) {
+            if ($response->hasHeader('Content-Encoding') && $request->getMethod() !== Methods::HEAD->value && $response->getStatusCode() !== 304) {
                 $response = $response->withoutHeader('Content-Encoding')->withoutHeader('Content-Length');
             }
             return $response;
@@ -98,10 +111,10 @@ final class CurlTransport implements Transport
         try {
             $body = $request->getBody();
             $size = $body->getSize();
-            if ($size === 0 && !in_array($request->getMethod(), ['POST', 'PUT', 'PATCH'], true)) {
+            if ($size === 0 && !in_array($request->getMethod(), [Methods::POST->value, Methods::PUT->value, Methods::PATCH->value], true)) {
                 return [];
             }
-            if ($request->getMethod() === 'HEAD') {
+            if ($request->getMethod() === Methods::HEAD->value) {
                 throw new \InvalidArgumentException('HEAD cannot send a body.');
             }
             if ($body->isSeekable() && $body->tell() !== 0) {
@@ -125,19 +138,25 @@ final class CurlTransport implements Transport
     }
 
     /** @return list<string> */
-    private static function headers(RequestInterface $request): array
+    private static function headers(RequestInterface $request, #[\SensitiveParameter] ?Credentials $credentials): array
     {
         $lines = [];
         foreach ($request->getHeaders() as $name => $values) {
             // Let cURL frame the body and negotiate compression.
-            if (in_array(strtolower($name), ['content-length', 'transfer-encoding', 'accept-encoding'], true)) {
+            $key = strtolower($name);
+            if (in_array($key, ['content-length', 'transfer-encoding', 'accept-encoding'], true)
+                || isset($credentials->headers[$key])
+                || ($key === 'authorization' && (isset($credentials->basic) || isset($credentials->bearer)))) {
                 continue;
             }
             foreach ($values as $value) {
                 $lines[] = $value === '' ? "$name;" : "$name: $value";
             }
         }
-        if (!$request->hasHeader('Expect')) {
+        foreach ($credentials->headers ?? [] as $name => $value) {
+            $lines[] = "$name: $value";
+        }
+        if (!isset($credentials->headers['expect']) && !$request->hasHeader('Expect')) {
             $lines[] = 'Expect:';
         }
         return $lines;

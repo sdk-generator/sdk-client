@@ -36,7 +36,10 @@ final class CurlTransportTest extends TestCase
         self::assertIsResource($server);
         try {
             $client = new Client('http://' . trim(fgets($pipes[1])), timeout: 5);
-            $records = $client->get('/feed', stream: true)->data();
+            $feed = $client->get('/feed?key=private-stream-key', stream: true);
+            self::assertStringNotContainsString('private-stream-key', print_r($feed->getBody(), true));
+            self::assertSame(0, $feed->getBody()->tell());
+            $records = $feed->data();
             self::assertSame(1, $records->current()->id);
 
             $response = $client->get('/user');
