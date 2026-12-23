@@ -83,7 +83,7 @@ final class CurlTransport implements Transport
             if ($stream) {
                 $body = new CurlStream($curl, $request, $head);
             } else {
-                $file = Utils::tryFopen('php://temp/maxmemory:131072', 'w+b');
+                $file = Utils::tryFopen('php://temp/maxmemory:1048576', 'w+b');
                 curl_setopt($curl, CURLOPT_FILE, $file);
                 if (!curl_exec($curl)) {
                     throw ClientException::fromCurl($request, $curl, curl_errno($curl));

@@ -10,10 +10,12 @@ SDK Client is a standalone PHP 8.4+ HTTP client built on native cURL. Choose the
 
 [Formats](docs/formats.md) · [Streaming and files](docs/streaming.md) · [Authentication](docs/transport.md#authentication) · [OAuth2](docs/transport.md#oauth2-client-credentials) · [Middleware and PSR-18](docs/transport.md) · [Performance](docs/performance.md)
 
+> This guide covers SDK Client 0.2.0. For applications pinned to 0.1.0, use the [0.1.0 guide](https://github.com/sdk-generator/sdk-client/tree/v0.1.0).
+
 ## Install
 
 ```bash
-composer require sdk-generator/sdk-client
+composer require "sdk-generator/sdk-client:^0.2.0"
 ```
 
 Requires PHP 8.4+ and `ext-curl`. Enable `ext-simplexml` to build or read XML objects. Install `symfony/yaml` for YAML. You can use SDK Client independently of any SDK or generator.
@@ -40,9 +42,18 @@ Keep the trailing slash on `/v1/` to resolve `users` as `/v1/users`. Each client
 
 ## Keep credentials out of support tickets
 
-**New in the development version.** If a user lookup times out, a developer can share the exception’s debug output with support without copying the customer’s Bearer token into a ticket.
+Configure authentication once per account. The same client can call a public endpoint without sending its managed credentials.
 
-`print_r()` and `var_dump()` show just the exception class and numeric code for SDK Client’s transport and OAuth2 exceptions. Send those same two fields to your logger with `logContext()`.
+```php
+use SDKClient\Authentication\Bearer;
+
+$client = new Client('https://api.example.com/', auth: [new Bearer($token)]);
+$client->get('status', auth: []);
+```
+
+If a user lookup times out, log the exception type and code without copying the customer’s token into a ticket.
+
+For SDK Client’s transport and OAuth2 exceptions, `logContext()`, `print_r()` and `var_dump()` expose the exception class and numeric code.
 
 ```php
 use SDKClient\Exceptions\{ClientException, OAuth2Exception};
@@ -78,9 +89,9 @@ if ($response->status() === 200) {
 }
 ```
 
-By default you receive the first response, including redirects and errors. The development branch adds [configurable redirects and retries](docs/transport.md#routing-hooks-and-retries) to the high-level methods. Transport failures throw PSR-18 client exceptions. The original PSR-7 response is available as `$response->http`.
+By default you receive the first response, including redirects and errors. Enable [redirects and retries](docs/transport.md#routing-hooks-and-retries) independently when the API permits replay. Transport failures throw PSR-18 client exceptions. The original PSR-7 response is available as `$response->http`.
 
-Read a body once. `data()` decodes from the current stream position and keeps no copy. `getBody()` returns the PSR-7 stream. `save()` copies the remaining bytes into a new file and refuses to overwrite an existing file. Statuses 204, 205 and 304 return null from `data()`.
+Read a body once. `data()` decodes from the current stream position and keeps no copy. `getBody()` returns the PSR-7 stream. `save()` copies the remaining bytes into a new file and refuses to overwrite an existing file. For HEAD and other [bodyless responses](docs/formats.md#format-reference), `data()` returns `null`.
 
 ## Process a feed as it arrives
 
@@ -94,6 +105,12 @@ foreach ($feed->data() as $order) {
 
 Read CSV, NDJSON, JSON Lines, JSON Sequence or server-sent events one record at a time. Use [streaming and downloads](docs/streaming.md) for early termination and long-lived subscriptions.
 
+## What a request costs
+
+On a local HTTP server with PHP 8.4 and OPcache, a warm GET including JSON decoding took **87.74 µs** for 49 bytes and **331.89 µs** for 350 kB. Guzzle 7.19.1 took 119.71 µs and 368.56 µs respectively. Guzzle's direct file sink was faster for an 8 MiB download. A 10 ms server delay brought the two clients within 1% on the small GET.
+
+[Compare first calls, CPU, peak memory, streaming and downloads](docs/performance.md).
+
 ## Pick the right tool for the job
 
 | You need to | Use |
@@ -101,7 +118,7 @@ Read CSV, NDJSON, JSON Lines, JSON Sequence or server-sent events one record at 
 | Send JSON, XML, YAML, forms, multipart, CSV or binary data | [Request formats](docs/formats.md) |
 | Save a file or process a live response | [Response streams](docs/streaming.md) |
 | Log a transport or OAuth2 failure | [Credential-safe diagnostics](docs/transport.md#credential-safe-diagnostics) |
-| Route requests and observe safe retries (development version) | [Routing, hooks and retries](docs/transport.md#routing-hooks-and-retries) |
+| Route requests and observe retry attempts | [Routing, hooks and retries](docs/transport.md#routing-hooks-and-retries) |
 | Configure middleware or use SDK Client as a PSR-18 client | [Transport and middleware](docs/transport.md) |
 | Compare startup, CPU, peak memory and downloads with Guzzle | [Measurements and limitations](docs/performance.md) |
 

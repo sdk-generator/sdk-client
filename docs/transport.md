@@ -5,11 +5,12 @@
 ## Configure each integration once
 
 ```php
+use SDKClient\Authentication\Bearer;
 use SDKClient\Client;
 
 $production = new Client(
     base_uri: 'https://api.example.com/v1/',
-    headers: ['Authorization' => 'Bearer ' . $token],
+    auth: [new Bearer($token)],
     timeout: 15,
     connect_timeout: 3,
 );
@@ -34,7 +35,7 @@ $response = $production->request(
 
 ## Authentication
 
-The development version supports `Basic`, `Bearer` and `ApiKey`. In 0.1.0, use the explicit headers shown above. Send credentials over HTTPS.
+Use `Basic`, `Bearer` or `ApiKey` to let the client apply credentials over HTTPS.
 
 ```php
 use SDKClient\Authentication\{ApiKey, Basic, Bearer};
@@ -57,7 +58,7 @@ $client->post('import', $data, auth: [new Basic($username, $password)]);
 
 ## Named credentials for an operation
 
-Use named credentials when endpoints accept different schemes. The example tries a Bearer token with a scope first, then an API key.
+Use named credentials when endpoints accept different schemes. The example prefers a Bearer token with the required scope and allows an API key as an alternative.
 
 ```php
 use SDKClient\Authentication\{ApiKey, Bearer, Security};
@@ -77,15 +78,15 @@ $api->request(Methods::GET, '/orders', requirements: [
 ]);
 ```
 
-Each entry is an alternative, in order. Put both names in the same entry to require both. The client chooses one set before sending. A server rejection never causes it to try different credentials automatically. An empty set permits an anonymous request. Use either `requirements` or `auth` per request.
+Each entry is an alternative, in order. Put both names in the same entry to require both. The client selects credentials before each attempt. A provider failure propagates to the caller. A server rejection does not trigger a fallback to another scheme. An empty set permits an anonymous request. Use either `requirements` or `auth` per request.
 
-A `ScopeAwareTokenProvider` can report granted scopes. When those are unknown, the server decides. Supply concrete scopes for the account and resource, including any project identifier. Use one token provider per credential set and audience.
+`requirements` describes which scopes an operation needs. Configure the scopes to request on the provider itself. A `ScopeAwareTokenProvider` can report granted scopes. When those are unknown, the server decides. Supply concrete scopes for the account and resource, including any project identifier. Use one token provider per credential set and audience.
 
 For mutual TLS, add `new \SDKClient\Authentication\ClientCertificate($pem, $privateKey, $password)` to the credentials on an HTTPS client. The private key can be in the same PEM file. Use the native cURL transport. A custom transport must configure its own TLS identity. To trust a private CA, supply `new \SDKClient\Transport\CurlTransport(caFile: $caFile)`. Keep peer verification enabled.
 
 ## OAuth2 client credentials
 
-Use this grant for a server acting on its own behalf. The development version includes a provider for the [client credentials grant](https://www.rfc-editor.org/rfc/rfc6749#section-4.4).
+Use the [client credentials grant](https://www.rfc-editor.org/rfc/rfc6749#section-4.4) for a server acting on its own behalf.
 
 ```php
 use SDKClient\Authentication\Bearer;
@@ -121,7 +122,7 @@ For a custom `TokenProvider`, implement `accessToken(): string` and `invalidate(
 
 ## Routing, hooks and retries
 
-Available in the development version. A regional endpoint can receive this client's credentials only after you explicitly trust its origin.
+A regional endpoint can receive this client's credentials only after you explicitly trust its origin.
 
 ```php
 use Psr\Http\Message\RequestInterface;
@@ -149,7 +150,7 @@ $api = new Client(
 $response = $api->get('/users/42');
 ```
 
-The client applies request middleware once in order, then checks the final scheme, host, port and Host header before acquiring tokens. Only add HTTPS origins intended to receive **all** credentials configured for this client. Each retry starts from the same prepared request. Explicit headers, query values and the body are already visible to request middleware.
+The client applies request middleware once in order, then checks the final scheme, host, port and Host header before acquiring tokens. Only add HTTPS origins intended to receive **all** credentials configured for this client. A retry reuses the prepared request for the current destination. Explicit headers, query values and the body are already visible to request middleware.
 
 | Hook | Arguments | When |
 | --- | --- | --- |
@@ -161,7 +162,7 @@ The client applies request middleware once in order, then checks the final schem
 
 Hooks receive scalars. Keep callbacks short and handle their own failures. Exceptions from a callback propagate. Errors while reading an already returned stream belong to the caller.
 
-Both policies are opt-in. The default client returns the first response. For the convenience methods, request callables run once. Response middleware runs in declaration order after every attempt. The first policy to request another attempt wins. Each policy has its own counter for the current call. A redirect therefore leaves the retry budget intact.
+Both policies are opt-in. The default client returns the first response. After a response, the client consults policies in declaration order until one requests another attempt. Only `Retry` receives transport network failures. Each policy has its own counter for the current call. A redirect therefore leaves the retry budget intact.
 
 ### Redirects
 
@@ -183,7 +184,7 @@ PSR-18 `sendRequest()` passes the supplied message directly to the chosen transp
 
 ## Handle HTTP and transport errors separately
 
-An HTTP 422 or 503 is a response. Select the expected body by status first. Redirects are returned to the caller. Automatic retries are opt-in for the [cases above](#routing-hooks-and-retries).
+An HTTP 422 or 503 is a response. Select the expected body by status first. By default, the client returns redirects to the caller. Automatic retries are opt-in for the [cases above](#routing-hooks-and-retries).
 
 ```php
 use Psr\Http\Client\NetworkExceptionInterface;
@@ -204,7 +205,7 @@ A request that cannot be sent can raise `RequestExceptionInterface`. Both reques
 
 ## Credential-safe diagnostics
 
-The development version adds `logContext()` and restricted debug output. The 0.1.0 release does not provide these protections.
+Use `logContext()` when reporting a transport or OAuth2 error. Version 0.2 introduces this method and limits debug output for the objects below.
 
 ### What gets printed
 
