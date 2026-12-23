@@ -95,6 +95,12 @@ final class CurlStream implements StreamInterface
         return $key === null ? $metadata : ($metadata[$key] ?? null);
     }
 
+    /** @return array{position: int} */
+    public function __debugInfo(): array
+    {
+        return ['position' => $this->tell()];
+    }
+
     public function tell(): int
     {
         return $this->position;

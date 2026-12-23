@@ -12,7 +12,11 @@ use JsonException;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use SDKClient\Authentication\{ApiKey, Basic, Bearer};
+use SDKClient\Authentication\OAuth2\TokenProvider;
 use SDKClient\Client;
+use SDKClient\ContentType;
+use SDKClient\Methods;
 use SDKClient\Transport\Transport;
 
 final class RecordingTransport implements Transport
@@ -43,6 +47,90 @@ final class ClientTest extends TestCase
             headers: ['Authorization' => 'Bearer test'],
             transport: $this->http,
         );
+    }
+
+    public function testPerCallAuthenticationReplacesDefaultsForOneRequest(): void
+    {
+        $client = new Client(
+            base_uri: 'https://api.example.test',
+            auth: [new Bearer('first'), ApiKey::header('X-Key', 'tenant')],
+            transport: $this->http,
+        );
+
+        $client->get('/private');
+        self::assertSame(['Bearer first'], $this->http->request->getHeader('Authorization'));
+        self::assertSame(['tenant'], $this->http->request->getHeader('X-Key'));
+
+        $client->post('/other', ['id' => 3], auth: [new Basic('ana', 'p:a')]);
+        self::assertSame(['Basic ' . base64_encode('ana:p:a')], $this->http->request->getHeader('Authorization'));
+        self::assertFalse($this->http->request->hasHeader('X-Key'));
+        self::assertSame('{"id":3}', (string) $this->http->request->getBody());
+
+        $client->get('/public', auth: []);
+        self::assertFalse($this->http->request->hasHeader('Authorization'));
+        self::assertFalse($this->http->request->hasHeader('X-Key'));
+
+        $client->request(Methods::GET, '/private', stream: true);
+        self::assertTrue($this->http->stream);
+        self::assertSame(['Bearer first'], $this->http->request->getHeader('Authorization'));
+        self::assertSame(['tenant'], $this->http->request->getHeader('X-Key'));
+    }
+
+    public function testOptingOutAlsoSkipsAnInheritedAuthorizationHeader(): void
+    {
+        $this->client->get('public', auth: []);
+        self::assertFalse($this->http->request->hasHeader('Authorization'));
+        $this->client->get('private');
+        self::assertSame('Bearer test', $this->http->request->getHeaderLine('Authorization'));
+    }
+
+    public function testProviderIsOnlyUsedForAuthenticatedCallsToThisOrigin(): void
+    {
+        $provider = $this->createMock(TokenProvider::class);
+        $provider->expects(self::exactly(2))->method('accessToken')->willReturn('one', 'two');
+        $provider->expects(self::never())->method('invalidate');
+        $client = new Client('https://api.example.test', transport: $this->http, auth: [new Bearer($provider)]);
+
+        $client->get('/private');
+        self::assertSame('Bearer one', $this->http->request->getHeaderLine('Authorization'));
+        $client->get('/public', auth: []);
+        self::assertFalse($this->http->request->hasHeader('Authorization'));
+
+        $complete = new Request('GET', 'https://other.example.test/', ['Authorization' => 'Bearer own']);
+        $client->sendRequest($complete);
+        self::assertSame($complete, $this->http->request);
+        self::assertSame('Bearer own', $this->http->request->getHeaderLine('Authorization'));
+
+        $client->get('/private');
+        self::assertSame('Bearer two', $this->http->request->getHeaderLine('Authorization'));
+        $this->expectException(InvalidArgumentException::class);
+        $client->get('//other.example.test/private');
+    }
+
+    public function testInvalidProviderTokenDoesNotReachTransport(): void
+    {
+        $provider = $this->createStub(TokenProvider::class);
+        $provider->method('accessToken')->willReturn("secret\r\nInjected: true");
+        try {
+            $this->client->get('private', auth: [new Bearer($provider)]);
+            self::fail('An invalid token reached the transport.');
+        } catch (InvalidArgumentException $exception) {
+            self::assertStringNotContainsString('secret', $exception->getMessage());
+            self::assertFalse(isset($this->http->request));
+        }
+    }
+
+    public function testEnumMethodsAndCustomStringsUseTheSameRequestPath(): void
+    {
+        $this->client->request(Methods::PATCH, 'user', ['id' => 42], ContentType::JSON);
+        self::assertSame('PATCH', $this->http->request->getMethod());
+        self::assertSame('application/json', $this->http->request->getHeaderLine('Content-Type'));
+        self::assertSame('{"id":42}', (string) $this->http->request->getBody());
+
+        $this->client->request('PROPFIND', 'user', ['id' => 42], 'application/vnd.example+xml');
+        self::assertSame('PROPFIND', $this->http->request->getMethod());
+        self::assertSame('application/vnd.example+xml', $this->http->request->getHeaderLine('Content-Type'));
+        self::assertStringContainsString('<id>42</id>', (string) $this->http->request->getBody());
     }
 
     public function testJsonRequestAndProblemResponseAreIndependent(): void
@@ -114,9 +202,13 @@ final class ClientTest extends TestCase
 
     public function testXmlAndYamlAreSelectedByTheResponse(): void
     {
-        $this->http->response = new Response(200, ['Content-Type' => 'application/xml'], '<user><name>Ana</name></user>');
+        $this->http->response = new Response(200, ['Content-Type' => 'application/xml'],
+            '<user xmlns:x="urn:user" id="42"><x:name><![CDATA[Ana & David]]></x:name></user>');
         $xml = $this->client->post('users', ['id' => 42], 'application/yaml');
-        self::assertSame('Ana', (string) $xml->data()->name);
+        $user = $xml->data();
+        self::assertInstanceOf(\SimpleXMLElement::class, $user);
+        self::assertSame('42', (string) $user['id']);
+        self::assertSame('Ana & David', (string) $user->xpath('x:name')[0]);
         $yaml = (string) $this->http->request->getBody();
 
         $this->http->response = new Response(200, ['Content-Type' => 'application/yaml'], $yaml);
@@ -151,6 +243,8 @@ final class ClientTest extends TestCase
     {
         $this->http->response = new Response(204, ['Content-Type' => 'application/json']);
         self::assertNull($this->client->request('DELETE', 'users/1')->data());
+        $this->http->response = new Response(200, ['Content-Type' => 'application/json']);
+        self::assertNull($this->client->request(Methods::HEAD, 'users/1')->data());
     }
 
     public function testQueryKeepsTheOriginalUriAndNamedFields(): void

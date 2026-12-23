@@ -9,6 +9,8 @@ use Psr\Http\Message\RequestInterface;
 
 class ClientException extends \RuntimeException implements ClientExceptionInterface
 {
+    use ExceptionContext;
+
     public function __construct(
         private readonly RequestInterface $request,
         string $message,
@@ -25,7 +27,8 @@ class ClientException extends \RuntimeException implements ClientExceptionInterf
 
     public static function fromCurl(RequestInterface $request, \CurlHandle $curl, int $code): self
     {
-        $message = curl_error($curl) ?: curl_strerror($code);
+        // The per-transfer cURL message can include a URL containing query credentials.
+        $message = curl_strerror($code);
         return match ($code) {
             CURLE_URL_MALFORMAT, CURLE_READ_ERROR, CURLE_UNSUPPORTED_PROTOCOL
                 => new RequestException($request, $message, $code),

@@ -2,6 +2,14 @@
 
 [Quick start](../README.md) · [Formats](formats.md) · [Transport](transport.md)
 
+## Choose how to receive the body
+
+With the built-in cURL transport, ordinary requests complete before returning. The response stream grows as bytes arrive. At **1 MiB** PHP moves the buffered bytes to a temporary file and continues writing there. A small response only uses the space it needs. Decoding a complete JSON document still requires memory for its text and PHP values.
+
+Use `stream: true` to read records as they arrive or save a large download. This bypasses the buffered stream. The record limits below apply independently. An [injected PSR-18 client](transport.md) controls its own buffering.
+
+By default, buffered calls request gzip or deflate and live calls request identity encoding. An explicit `Accept-Encoding` header overrides the default. After decoding a compressed response, the native transport removes the obsolete encoding and length headers.
+
 ## Read one record at a time
 
 ```php
@@ -11,7 +19,7 @@ foreach ($response->data() as $event) {
 }
 ```
 
-With `stream: true`, the client returns after receiving the headers. The stream drives its own transfer as you read it. Call `$response->getBody()->close()` if you stop early. Ordinary calls reuse their connection and spill large responses to a temporary file. The total timeout includes the transfer. Use `timeout: 0` for an intentionally long-lived subscription.
+With `stream: true`, the client returns after receiving the headers. The stream drives its own transfer as you read it. Call `$response->getBody()->close()` if you stop early. The total timeout includes the transfer. Use `timeout: 0` for an intentionally long-lived subscription.
 
 JSON Lines and JSON Sequence readers limit records to 1 MiB. SSE limits individual lines and accumulated event data to 1 MiB. JSON Sequence can contain multiline records and yields at the next record separator or EOF.
 
@@ -51,4 +59,4 @@ if ($response->status() === 200) {
 - `save($path)` writes the body without decoding its format.
 - `getBody()` gives direct access to the PSR-7 stream.
 
-A live stream is forward-only. Reading it before calling `save()` changes which bytes are saved. Buffered responses use a temporary stream that spills to a file at 128 KiB.
+A live stream is forward-only. Reading it before calling `save()` changes which bytes are saved.
